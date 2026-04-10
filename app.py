@@ -5,15 +5,15 @@ import re
 import time
 
 from utils.sheets import get_sheets_client, load_sheet, write_results
-from utils.gsc import get_gsc_client, get_top_queries_for_url
 from utils.dfs import (
     get_search_volume, get_keyword_difficulty, get_ranked_keywords_for_url,
-    get_keyword_ideas, get_serp_results, get_paa_questions,
+    get_keyword_ideas, get_serp_content,
 )
 from utils.keyword import rank_keywords, merge_keyword_pools, assign_keywords_to_sections
 from utils.scraper import (
     scrape_url, infer_template_from_scrape,
     map_competitor_sections, classify_competitor_relevance,
+    is_editorial_competitor,
 )
 from utils.templates import (
     TEMPLATES, get_templates_for_page_type, get_template, parse_custom_template,
@@ -48,10 +48,6 @@ with st.sidebar:
     st.divider()
     st.header("Job Config")
 
-    gsc_site_url = st.text_input(
-        "GSC Site URL",
-        help="Match exactly: sc-domain:example.com or https://example.com/"
-    )
     location_code = st.number_input("DFS Location Code", value=2840, step=1)
     st.divider()
     st.header("Brand Settings")
@@ -226,13 +222,6 @@ if "df" in st.session_state:
             brand_terms += [t.strip() for t in manual_branded.splitlines() if t.strip()]
 
         # GSC client
-        gsc_client = None
-        if gsc_site_url and sa_info:
-            try:
-                gsc_client = get_gsc_client(sa_info)
-            except Exception as e:
-                st.warning(f"GSC client failed to initialise: {e}")
-
         result_doc_links = []
         result_statuses = []
         result_word_counts = []
@@ -263,18 +252,11 @@ if "df" in st.session_state:
             status_box.info(f"Row {row_idx + 1}/{total_rows}: {url}")
 
             try:
-                # ── Keyword pipeline ──────────────────────────────────────
-
-                gsc_rows = []
-                if gsc_client and gsc_site_url:
-                    try:
-                        gsc_rows = get_top_queries_for_url(gsc_client, gsc_site_url, url, top_n=10)
-                    except Exception:
-                        pass
+                # ── Keyword pipeline (DFS ranked keywords + manual only) ───
 
                 dfs_ranked = get_ranked_keywords_for_url(url, dfs_login, dfs_password, int(location_code))
 
-                all_kws = list({r["query"] for r in gsc_rows} | {r["keyword"] for r in dfs_ranked} | set(manual_kws))
+                all_kws = list({r["keyword"] for r in dfs_ranked} | set(manual_kws))
                 all_kws = [k for k in all_kws if k]
 
                 vol_map = {}
@@ -289,7 +271,7 @@ if "df" in st.session_state:
                     except Exception:
                         pass
 
-                pool = merge_keyword_pools(gsc_rows, dfs_ranked, manual_kws, vol_map, diff_map)
+                pool = merge_keyword_pools([], dfs_ranked, manual_kws, vol_map, diff_map)
                 pool = [k for k in pool if k.get("volume", 0) >= min_volume]
 
                 ranked = rank_keywords(
@@ -299,15 +281,28 @@ if "df" in st.session_state:
                 if exclude_branded:
                     ranked = [k for k in ranked if not k.get("branded")]
 
-                # Fallback to manual if pool empty
                 if not ranked and manual_kws:
                     ranked = [{"keyword": k, "volume": 10, "difficulty": 1, "score": 1.0, "branded": False} for k in manual_kws]
 
                 primary_keyword = ranked[0]["keyword"] if ranked else (manual_kws[0] if manual_kws else "")
 
+                # ── Single SERP call: organic + PAA + AI Overview ─────────
+
+                serp_data = {"organic": [], "paa": [], "ai_overview": ""}
+                if primary_keyword:
+                    status_box.info(f"Row {row_idx + 1}/{total_rows}: {url} | Fetching SERP data...")
+                    try:
+                        serp_data = get_serp_content(primary_keyword, dfs_login, dfs_password, int(location_code))
+                    except Exception as e:
+                        st.warning(f"SERP fetch failed for row {row_idx + 1}: {e}")
+
+                paa_questions = serp_data.get("paa", [])
+                ai_overview = serp_data.get("ai_overview", "")
+
                 # ── Template resolution ───────────────────────────────────
 
                 if template_mode == "Auto-detect from existing page":
+                    status_box.info(f"Row {row_idx + 1}/{total_rows}: {url} | Scraping existing page...")
                     scraped_existing = scrape_url(url)
                     inferred_sections = infer_template_from_scrape(scraped_existing)
                     if inferred_sections:
@@ -342,22 +337,33 @@ if "df" in st.session_state:
                     except Exception:
                         lsi_map[sk] = []
 
-                # ── Competitor scrape ─────────────────────────────────────
+                # ── Competitor scrape (editorial only) ────────────────────
 
                 competitor_urls_used = []
                 competitor_section_map = {s["name"]: [] for s in template["sections"]}
+                organic_results = serp_data.get("organic", [])
 
-                if primary_keyword:
+                if organic_results:
+                    status_box.info(f"Row {row_idx + 1}/{total_rows}: {url} | Scraping competitors...")
                     try:
-                        serp_results = get_serp_results(primary_keyword, dfs_login, dfs_password, int(location_code), limit=10)
                         scored_competitors = []
-                        for sr in serp_results:
+                        for sr in organic_results:
                             comp_url = sr["url"]
-                            if url in comp_url or comp_url in url:
+                            # Skip client's own URL
+                            from urllib.parse import urlparse
+                            client_domain = urlparse(url).netloc
+                            comp_domain = urlparse(comp_url).netloc
+                            if client_domain and client_domain in comp_domain:
                                 continue
+
                             sc = scrape_url(comp_url)
                             if not sc["success"]:
                                 continue
+
+                            # Hard filter first - blocks product pages, marketplaces etc
+                            if not is_editorial_competitor(sc, row_page_type):
+                                continue
+
                             relevance = classify_competitor_relevance(sc, business_type, row_page_type)
                             sc["relevance"] = relevance
                             sc["comp_url"] = comp_url
@@ -385,15 +391,6 @@ if "df" in st.session_state:
                     except Exception:
                         pass
 
-                # ── PAA questions ─────────────────────────────────────────
-
-                paa_questions = []
-                if primary_keyword:
-                    try:
-                        paa_questions = get_paa_questions(primary_keyword, dfs_login, dfs_password, int(location_code))
-                    except Exception:
-                        pass
-
                 # ── H1 fallback ───────────────────────────────────────────
 
                 if not h1 and primary_keyword:
@@ -414,6 +411,7 @@ if "df" in st.session_state:
                     h1=h1,
                     page_type=row_page_type,
                     paa_questions=paa_questions,
+                    ai_overview=ai_overview,
                     competitor_section_map=competitor_section_map,
                     client_brief=client_brief if "client_brief" in dir() else "",
                     client_existing_content=client_existing_content,

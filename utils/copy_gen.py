@@ -67,6 +67,7 @@ def _build_section_prompt(
     client_brief: str,
     previous_section_text: str,
     client_existing_content: str,
+    ai_overview: str = "",
 ) -> str:
     kw_slot = section.get("keyword_slot", "none")
     wc_min, wc_max = section.get("word_count", [150, 250])
@@ -115,6 +116,10 @@ def _build_section_prompt(
     else:
         heading_instruction = "Do not add a heading. Write body copy only."
 
+    ai_overview_block = ""
+    if ai_overview and ai_overview.strip():
+        ai_overview_block = f"\nGoogle AI Overview for this topic (use as reference for what topics to cover, do not copy):\n{ai_overview[:600]}"
+
     prompt = f"""You are writing the '{section['label']}' section of a {page_type} page.
 
 Page H1: {h1 or 'Not provided'}
@@ -136,7 +141,7 @@ Hard rules for all output:
 - No fluff. Every sentence must add information or move the argument forward
 - Brand name must appear exactly as: {brand_name}
 - Return only the section copy. No preamble, no notes, no explanations.
-{paa_block}{competitor_block}{existing_block}{brief_block}{prev_block}"""
+{paa_block}{ai_overview_block}{competitor_block}{existing_block}{brief_block}{prev_block}"""
 
     return prompt.strip()
 
@@ -224,6 +229,7 @@ def generate_page(
     h1: str,
     page_type: str,
     paa_questions: list,
+    ai_overview: str,
     competitor_section_map: dict,
     client_brief: str,
     client_existing_content: str,

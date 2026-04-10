@@ -125,44 +125,15 @@ def get_keyword_ideas(seed_keyword: str, login: str, password: str, location_cod
     return results
 
 
-def get_serp_results(keyword: str, login: str, password: str, location_code: int = 2840, limit: int = 10) -> list:
+def get_serp_content(keyword: str, login: str, password: str, location_code: int = 2840) -> dict:
     """
-    Returns organic SERP results for a keyword.
-    Each item: { url, title, description, rank }
-    Used for competitor identification.
-    """
-    payload = [{
-        "keyword": keyword,
-        "location_code": location_code,
-        "language_code": "en",
-        "device": "desktop",
-        "os": "windows",
-        "depth": limit,
-    }]
-    try:
-        data = _post("serp/google/organic/live/advanced", payload, login, password)
-    except Exception:
-        return []
+    Single SERP call that returns:
+    - organic results (for competitor identification)
+    - PAA questions
+    - AI Overview content (when available)
 
-    results = []
-    for task in data.get("tasks", []):
-        for result_item in (task.get("result") or []):
-            for item in (result_item.get("items") or []):
-                if item.get("type") != "organic":
-                    continue
-                results.append({
-                    "url": item.get("url", ""),
-                    "title": item.get("title", ""),
-                    "description": item.get("description", ""),
-                    "rank": item.get("rank_absolute", 99),
-                })
-    return results
-
-
-def get_paa_questions(keyword: str, login: str, password: str, location_code: int = 2840) -> list:
-    """
-    Returns People Also Ask questions for a keyword.
-    Each item: { question, answer_excerpt }
+    Uses asynchronous_ai_overview: true to request AI Overview in the same call.
+    Returns: { organic: [...], paa: [...], ai_overview: str }
     """
     payload = [{
         "keyword": keyword,
@@ -172,21 +143,51 @@ def get_paa_questions(keyword: str, login: str, password: str, location_code: in
         "os": "windows",
         "depth": 10,
         "people_also_ask_click_depth": 2,
+        "asynchronous_ai_overview": True,
     }]
+
     try:
         data = _post("serp/google/organic/live/advanced", payload, login, password)
-    except Exception:
-        return []
+    except Exception as e:
+        return {"organic": [], "paa": [], "ai_overview": ""}
 
-    results = []
+    organic = []
+    paa = []
+    ai_overview_text = ""
+
     for task in data.get("tasks", []):
         for result_item in (task.get("result") or []):
             for item in (result_item.get("items") or []):
-                if item.get("type") != "people_also_ask":
-                    continue
-                for paa in (item.get("items") or []):
-                    q = paa.get("title") or paa.get("question", "")
-                    a = (paa.get("expanded_element") or [{}])[0].get("description", "")
-                    if q:
-                        results.append({"question": q, "answer_excerpt": a})
-    return results
+                item_type = item.get("type", "")
+
+                if item_type == "organic":
+                    organic.append({
+                        "url": item.get("url", ""),
+                        "title": item.get("title", ""),
+                        "description": item.get("description", ""),
+                        "rank": item.get("rank_absolute", 99),
+                    })
+
+                elif item_type == "people_also_ask":
+                    for paa_item in (item.get("items") or []):
+                        q = paa_item.get("title") or paa_item.get("question", "")
+                        expanded = (paa_item.get("expanded_element") or [{}])
+                        a = expanded[0].get("description", "") if expanded else ""
+                        if q:
+                            paa.append({"question": q, "answer_excerpt": a})
+
+                elif item_type in ("ai_overview", "ai_answer"):
+                    # Extract text from AI Overview blocks
+                    for block in (item.get("items") or []):
+                        if block.get("type") == "paragraph":
+                            ai_overview_text += block.get("text", "") + "\n"
+                        elif block.get("type") == "list":
+                            for li in (block.get("items") or []):
+                                ai_overview_text += "- " + li.get("description", li.get("title", "")) + "\n"
+
+    return {
+        "organic": organic,
+        "paa": paa,
+        "ai_overview": ai_overview_text.strip(),
+    }
+
