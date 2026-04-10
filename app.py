@@ -1,6 +1,7 @@
 import streamlit as st
 import pandas as pd
 import json
+import re
 import time
 
 from utils.sheets import get_sheets_client, load_sheet, write_results
@@ -18,7 +19,7 @@ from utils.templates import (
     TEMPLATES, get_templates_for_page_type, get_template, parse_custom_template,
 )
 from utils.copy_gen import generate_page
-from utils.gdocs import create_page_doc
+from utils.docx_export import build_docx
 
 
 st.set_page_config(page_title="Page Copy Production", layout="wide")
@@ -52,11 +53,6 @@ with st.sidebar:
         help="Match exactly: sc-domain:example.com or https://example.com/"
     )
     location_code = st.number_input("DFS Location Code", value=2840, step=1)
-    gdrive_folder_id = st.text_input(
-        "Google Drive Folder ID (optional)",
-        help="Paste the folder ID from the Drive URL. Docs will be created inside it."
-    )
-
     st.divider()
     st.header("Brand Settings")
 
@@ -426,12 +422,10 @@ if "df" in st.session_state:
                     progress_callback=section_progress,
                 )
 
-                # ── Google Doc creation ───────────────────────────────────
+                # ── Build docx in memory ──────────────────────────────────
 
-                doc_title = f"{h1 or primary_keyword or url} | {row_page_type.replace('_', ' ').title()}"
-                doc_url = create_page_doc(
-                    service_account_info=sa_info,
-                    title=doc_title,
+                doc_title = f"{h1 or primary_keyword or url}"
+                docx_bytes = build_docx(
                     url=url,
                     page_type=row_page_type,
                     template_name=template["name"],
@@ -441,10 +435,10 @@ if "df" in st.session_state:
                     keyword_assignment=keyword_assignment,
                     word_count=section_results.get("_word_count", 0),
                     competitor_urls=competitor_urls_used,
-                    folder_id=gdrive_folder_id if gdrive_folder_id else None,
+                    h1=h1,
                 )
 
-                result_doc_links.append(doc_url)
+                result_doc_links.append(docx_bytes)
                 result_statuses.append("success")
                 result_word_counts.append(str(section_results.get("_word_count", 0)))
 
@@ -458,15 +452,14 @@ if "df" in st.session_state:
 
         # ── Write back to sheet ───────────────────────────────────────────
 
-        df["Doc Link"] = result_doc_links
         df["Status"] = result_statuses
         df["Word Count"] = result_word_counts
 
         st.session_state["result_df"] = df
+        st.session_state["result_docs"] = result_doc_links
 
         try:
             write_results(ws, df, {
-                "Doc Link": "Doc Link",
                 "Status": "Status",
                 "Word Count": "Word Count",
             })
@@ -477,10 +470,32 @@ if "df" in st.session_state:
         status_box.empty()
         progress.empty()
 
-# ── Results table ─────────────────────────────────────────────────────────────
+# ── Results ───────────────────────────────────────────────────────────────────
 
 if "result_df" in st.session_state:
     st.subheader("Results")
     rdf = st.session_state["result_df"]
-    display_cols = [c for c in [url_col if "url_col" in dir() else None, "Doc Link", "Status", "Word Count"] if c and c in rdf.columns]
-    st.dataframe(rdf[display_cols] if display_cols else rdf, use_container_width=True)
+    docs = st.session_state.get("result_docs", [])
+
+    for i, (_, row) in enumerate(rdf.iterrows()):
+        status = row.get("Status", "")
+        wc = row.get("Word Count", "")
+        url_val = row.get(url_col, f"Row {i + 1}") if "url_col" in dir() else f"Row {i + 1}"
+
+        col_a, col_b, col_c = st.columns([3, 1, 1])
+        with col_a:
+            st.write(url_val)
+        with col_b:
+            st.caption(f"{wc} words" if wc else status)
+        with col_c:
+            if i < len(docs) and docs[i] and status == "success":
+                safe_name = re.sub(r"[^a-z0-9_-]", "_", str(url_val).lower())[:60]
+                st.download_button(
+                    label="Download .docx",
+                    data=docs[i],
+                    file_name=f"{safe_name}.docx",
+                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    key=f"dl_{i}",
+                )
+            else:
+                st.caption(status)
