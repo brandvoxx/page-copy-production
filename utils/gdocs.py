@@ -45,21 +45,19 @@ def create_page_doc(
     docs_service = get_docs_client(service_account_info)
     drive_service = get_drive_client(service_account_info)
 
-    doc = docs_service.documents().create(body={"title": title}).execute()
-    doc_id = doc["documentId"]
-
     if folder_id:
-        try:
-            file = drive_service.files().get(fileId=doc_id, fields="parents").execute()
-            previous_parents = ",".join(file.get("parents", []))
-            drive_service.files().update(
-                fileId=doc_id,
-                addParents=folder_id,
-                removeParents=previous_parents,
-                fields="id, parents",
-            ).execute()
-        except Exception:
-            pass
+        file_metadata = {
+            "name": title,
+            "mimeType": "application/vnd.google-apps.document",
+            "parents": [folder_id],
+        }
+        file = drive_service.files().create(
+            body=file_metadata, fields="id"
+        ).execute()
+        doc_id = file["id"]
+    else:
+        doc = docs_service.documents().create(body={"title": title}).execute()
+        doc_id = doc["documentId"]
 
     requests_body = _build_requests(
         url=url,
