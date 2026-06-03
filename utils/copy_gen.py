@@ -68,6 +68,7 @@ def _build_section_prompt(
     previous_section_text: str,
     client_existing_content: str,
     ai_overview: str = "",
+    forbidden_phrases: str = "",
 ) -> str:
     kw_slot = section.get("keyword_slot", "none")
     wc_min, wc_max = section.get("word_count", [150, 250])
@@ -120,6 +121,7 @@ def _build_section_prompt(
     if ai_overview and ai_overview.strip():
         ai_overview_block = f"\nGoogle AI Overview for this topic (use as reference for what topics to cover, do not copy):\n{ai_overview[:600]}"
 
+    forbidden_line = f"- Never use these phrases: {forbidden_phrases}" if forbidden_phrases.strip() else ""
     prompt = f"""You are writing the '{section['label']}' section of a {page_type} page.
 
 Page H1: {h1 or 'Not provided'}
@@ -141,6 +143,7 @@ Hard rules for all output:
 - No fluff. Every sentence must add information or move the argument forward
 - Brand name must appear exactly as: {brand_name}
 - Return only the section copy. No preamble, no notes, no explanations.
+{forbidden_line}
 {paa_block}{ai_overview_block}{competitor_block}{existing_block}{brief_block}{prev_block}"""
 
     return prompt.strip()
@@ -236,6 +239,8 @@ def generate_page(
     provider: str,
     api_key: str,
     progress_callback=None,
+    forbidden_phrases: str = "",
+    include_brand: bool = True,
 ) -> dict:
     """
     Runs the section-by-section generation loop.
@@ -245,6 +250,7 @@ def generate_page(
     if not fn:
         raise ValueError(f"Unknown provider: {provider}")
 
+    effective_brand = brand_name if include_brand else ""
     delay = PROVIDER_DELAY.get(provider, 1.0)
     sections = template.get("sections", [])
     results = {}
@@ -268,7 +274,7 @@ def generate_page(
             supporting_keyword=supporting_kw,
             lsi_keywords=lsi_kws,
             business_type=business_type,
-            brand_name=brand_name,
+            brand_name=effective_brand,
             h1=h1,
             page_type=page_type,
             paa_questions=paa_questions if sec_name == "faq" else [],
@@ -276,11 +282,12 @@ def generate_page(
             client_brief=client_brief,
             previous_section_text=previous_text,
             client_existing_content=client_existing_content if i == 0 else "",
+            forbidden_phrases=forbidden_phrases,
         )
 
         try:
             raw = fn(api_key, prompt)
-            text = sanitise(raw, brand_name)
+            text = sanitise(raw, effective_brand)
         except Exception as e:
             text = f"[ERROR generating section '{section['label']}': {e}]"
 
