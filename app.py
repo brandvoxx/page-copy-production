@@ -19,6 +19,7 @@ from utils.templates import (
     TEMPLATES, get_templates_for_page_type, get_template, parse_custom_template,
 )
 from utils.copy_gen import generate_page
+from utils.niches import get_niche_context, NICHES
 from utils.docx_export import build_docx
 
 
@@ -53,6 +54,7 @@ with st.sidebar:
     st.header("Brand Settings")
 
     brand_name = st.text_input("Brand Name (exact casing)")
+    include_brand = st.checkbox("Include brand name in copy", value=True)
     full_brand_name = st.text_input(
         "Full Brand Name (optional)",
         help="Expanded form for abbreviation filtering, e.g. DSB = Dayson Shalabi Burkert"
@@ -71,6 +73,33 @@ with st.sidebar:
         "Exclude position", value=1.0, step=0.5,
         help="Keywords at exactly this position are excluded (default 1.0)"
     )
+    st.markdown("---")
+    forbidden_phrases = st.text_area(
+        "Forbidden Phrases (one per line)",
+        placeholder="best in class\nworld-class\namazing",
+        height=80,
+        help="Phrases the AI must never use. Applied to every section in this run."
+    )
+    # Niche selection
+    _niche_groups = {}
+    for _nk, _nv in NICHES.items():
+        _niche_groups.setdefault(_nv["group"], []).append((_nk, _nv["label"]))
+    _niche_options = [("none", "No specific niche")]
+    for _grp in ["B2B", "Service / Local", "Ecommerce"]:
+        for _nk, _nlabel in _niche_groups.get(_grp, []):
+            _niche_options.append((_nk, f"{_grp}: {_nlabel}"))
+    _niche_keys = [k for k, _ in _niche_options]
+    _niche_labels = [l for _, l in _niche_options]
+    _niche_idx = st.session_state.get("pagecopy_niche_idx", 0)
+    selected_niche_idx = st.selectbox(
+        "Niche",
+        range(len(_niche_options)),
+        format_func=lambda i: _niche_labels[i],
+        index=_niche_idx,
+        key="pagecopy_niche_select"
+    )
+    selected_niche = _niche_keys[selected_niche_idx]
+    st.session_state["pagecopy_niche_idx"] = selected_niche_idx
 
 
 # ── Main body ─────────────────────────────────────────────────────────────────
@@ -402,6 +431,17 @@ if "df" in st.session_state:
                     progress.progress((row_idx / total_rows) + (i / total / total_rows))
                     status_box.info(f"Row {row_idx + 1}/{total_rows}: {url} | Generating: {label}")
 
+                # Merge niche context into client_brief
+                _niche_ctx = get_niche_context(selected_niche)
+                _base_brief = client_brief if "client_brief" in dir() else ""
+                _effective_brief = (
+                    _base_brief + "\n\n" + _niche_ctx
+                    if _base_brief.strip() and _niche_ctx
+                    else _niche_ctx or _base_brief
+                )
+                _forbidden_str = "\n".join(
+                    p.strip() for p in forbidden_phrases.strip().splitlines() if p.strip()
+                )
                 section_results = generate_page(
                     template=template,
                     keyword_assignment=keyword_assignment,
@@ -413,11 +453,13 @@ if "df" in st.session_state:
                     paa_questions=paa_questions,
                     ai_overview=ai_overview,
                     competitor_section_map=competitor_section_map,
-                    client_brief=client_brief if "client_brief" in dir() else "",
+                    client_brief=_effective_brief,
                     client_existing_content=client_existing_content,
                     provider=provider,
                     api_key=api_key,
                     progress_callback=section_progress,
+                    forbidden_phrases=_forbidden_str,
+                    include_brand=include_brand,
                 )
 
                 # ── Build docx in memory ──────────────────────────────────
